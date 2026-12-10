@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: CI script tests
+        run: node --test ".github/scripts/*.test.mjs"
+
+      - name: API tests
+        if: hashFiles('api/package.json') != ''
+        working-directory: api
+        run: npm run test:ci
+
+      - name: Keep the test report
+        if: always() && hashFiles('api/test-results.xml') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-test-results
+          path: api/test-results.xml
+
+  e2e:
+    name: E2E
+    runs-on: ubuntu-latest
+    env:
+      # The deployed TaskFlow web app to test. Without it, tests of the app are skipped and
+      # say why; the toolchain's own smoke test still runs.
+      E2E_BASE_URL: ${{ vars.E2E_BASE_URL }}
+    defaults:
+      run:
+        working-directory: e2e
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # @playwright/test is pinned to an exact version, which pins Playwright and its browsers.
+      - name: Install Playwright
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      # Every pull request runs the whole suite while it stays short. To run less on pull
+      # requests, filter by tag here, for example --grep "@smoke|@web".
+      - name: E2E tests
+        run: npx playwright test
+
+      - name: Keep the test report
+        if: always() && hashFiles('e2e/test-results.xml') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-test-results
+          path: e2e/test-results.xml
+
+      - name: Keep the HTML report and traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: |
+            e2e/playwright-report/
+            e2e/test-results/
+          retention-days: 14
+
+  report:
+    name: Report test results
+    needs: [test, e2e]
+    # Results go to Azure Test Plans only from main, so the plan shows what is merged.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    env:
+      # Secrets rather than variables: this repository's Actions logs are public, and
+      # GitHub masks secret values in them.
+      AZDO_ORGANIZATION: ${{ secrets.AZDO_ORGANIZATION }}
+      AZDO_PROJECT: ${{ secrets.AZDO_PROJECT }}
+      AZDO_TEST_PLAN_ID: ${{ secrets.AZDO_TEST_PLAN_ID }}
+      AZDO_TOKEN: ${{ secrets.AZDO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: api-test-results
+          path: reports/api
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: e2e-test-results
+          path: reports/e2e
+
+      - name: Report results to Azure Test Plans
+        run: |
+          if [ -z "$AZDO_ORGANIZATION" ] || [ -z "$AZDO_PROJECT" ] || [ -z "$AZDO_TEST_PLAN_ID" ] || [ -z "$AZDO_TOKEN" ]; then
+            echo "::notice::Set the AZDO_ORGANIZATION, AZDO_PROJECT, AZDO_TEST_PLAN_ID and AZDO_TOKEN repository secrets to report results to Azure Test Plans."
+            exit 0
+          fi
+          args=()
+          for file in reports/api/test-results.xml reports/e2e/test-results.xml; do
+            [ -f "$file" ] && args+=(--junit "$file")
+          done
+          if [ ${#args[@]} -eq 0 ]; then
+            echo "::warning::No test reports to publish."
+            exit 0
+          fi
+          node .github/scripts/publish-test-results.mjs "${args[@]}" \
+            --run-name "CI ${GITHUB_REF_NAME} ${GITHUB_SHA::7}" \
+            --build-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"

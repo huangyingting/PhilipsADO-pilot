@@ -1,0 +1,32 @@
+name: Work item check
+
+# Every pull request must name the Azure Boards work item it delivers, as AB#<id> in its
+# description, so the Azure Boards app links it. The label no-work-item exempts a pull
+# request, such as an automated dependency update.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  work-item:
+    name: Work item reference
+    runs-on: ubuntu-latest
+    steps:
+      - name: Look for AB#<id> in the description
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          if printf '%s' "$BODY" | grep -Eq 'AB#[0-9]+'; then
+            echo "Linked to $(printf '%s' "$BODY" | grep -Eo 'AB#[0-9]+' | sort -u | paste -sd ' ')"
+            exit 0
+          fi
+          if printf ',%s,' "$LABELS" | grep -q ',no-work-item,'; then
+            echo "Exempt: labelled no-work-item"
+            exit 0
+          fi
+          echo "::error::Add AB#<work item ID> to the pull request description. Azure Boards links the pull request only from the description, not the title."
+          exit 1

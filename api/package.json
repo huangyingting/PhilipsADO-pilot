@@ -1,0 +1,14 @@
+{
+  "name": "pilot-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Workflow v2 pilot - synthetic code only",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\"",
+    "test:ci": "node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=test-results.xml \"test/**/*.test.js\""
+  }
+}
